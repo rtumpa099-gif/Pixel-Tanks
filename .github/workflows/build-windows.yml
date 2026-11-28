@@ -1,0 +1,104 @@
+name: Build Windows EXE from ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack project ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path unpacked | Out-Null
+          Expand-Archive -Path "Pixel Tanks.zip" -DestinationPath "unpacked" -Force
+
+          # Handle either a nested root folder inside the ZIP or files directly at ZIP root
+          $topDirs = Get-ChildItem -Path "unpacked" -Directory
+          $topFiles = Get-ChildItem -Path "unpacked" -File
+          if ($topDirs.Count -eq 1 -and $topFiles.Count -eq 0) {
+            $script:projRoot = $topDirs[0].FullName
+          } else {
+            $script:projRoot = (Resolve-Path "unpacked").Path
+          }
+          "PROJ_ROOT=$projRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download libGDX & LWJGL3 JARs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build_libs | Out-Null
+          $gdxVersion = "1.12.1" # Match your project's libGDX version
+          $base = "https://repo1.maven.org/maven2/com/badlogicgames/gdx"
+          Invoke-WebRequest "$base/gdx/$gdxVersion/gdx-$gdxVersion.jar" -OutFile "build_libs/gdx.jar"
+          Invoke-WebRequest "$base/gdx-backend-lwjgl3/$gdxVersion/gdx-backend-lwjgl3-$gdxVersion.jar" -OutFile "build_libs/gdx-backend-lwjgl3.jar"
+          Invoke-WebRequest "$base/gdx-platform/$gdxVersion/gdx-platform-$gdxVersion-natives-desktop.jar" -OutFile "build_libs/gdx-platform-natives-desktop.jar"
+
+      - name: Collect Java sources (excluding MainActivity.java)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build_classes | Out-Null
+          $srcRoots = @(
+            (Join-Path $env:PROJ_ROOT "app/src/main/java"),
+            (Join-Path $env:PROJ_ROOT "desktop/src")
+          ) | Where-Object { Test-Path $_ }
+
+          $sources = Get-ChildItem -Path $srcRoots -Recurse -Filter "*.java" |
+            Where-Object { $_.Name -ne "MainActivity.java" } |
+            ForEach-Object { $_.FullName }
+          $sources | Out-File -FilePath sources.txt -Encoding ascii
+          javac -encoding UTF-8 -cp "build_libs/*" -d build_classes @sources.txt
+
+      - name: Package runnable fat JAR
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path jar_work | Out-Null
+          Copy-Item -Path "build_classes/*" -Destination "jar_work" -Recurse -Force
+          $assetsDir = Join-Path $env:PROJ_ROOT "app/src/main/assets"
+          if (Test-Path $assetsDir) {
+            Copy-Item -Path "$assetsDir/*" -Destination "jar_work" -Recurse -Force
+          }
+          Get-ChildItem -Path "build_libs/*.jar" | ForEach-Object {
+            tar -xf $_.FullName -C jar_work
+          }
+          Get-ChildItem -Path "jar_work/META-INF" -Filter "*.SF" -ErrorAction SilentlyContinue | Remove-Item -Force
+          Get-ChildItem -Path "jar_work/META-INF" -Filter "*.DSA" -ErrorAction SilentlyContinue | Remove-Item -Force
+          Get-ChildItem -Path "jar_work/META-INF" -Filter "*.RSA" -ErrorAction SilentlyContinue | Remove-Item -Force
+          "Main-Class: com.psroy.ptanks.DesktopLauncher" | Out-File -FilePath manifest.mf -Encoding ascii
+          jar cfm PixelTanks-desktop.jar manifest.mf -C jar_work .
+
+      - name: Package Windows EXE with jpackage
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path jpackage_input | Out-Null
+          Copy-Item "PixelTanks-desktop.jar" -Destination "jpackage_input/PixelTanks.jar"
+          jpackage `
+            --type app-image `
+            --name "PixelTanks" `
+            --input jpackage_input `
+            --main-jar PixelTanks.jar `
+            --main-class com.psroy.ptanks.DesktopLauncher `
+            --dest dist_windows `
+            --win-console
+
+      - name: Zip Windows build
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist_windows/PixelTanks/*" -DestinationPath "PixelTanks-Windows.zip" -Force
+
+      - name: Upload Windows build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PixelTanks-Windows
+          path: PixelTanks-Windows.zip
+          
