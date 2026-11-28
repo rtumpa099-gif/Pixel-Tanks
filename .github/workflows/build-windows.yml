@@ -16,16 +16,28 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path unpacked | Out-Null
-          Expand-Archive -Path "Pixel Tanks.zip" -DestinationPath "unpacked" -Force
 
-          # Handle either a nested root folder inside the ZIP or files directly at ZIP root
+          $zipFile = Get-ChildItem -Path "." -Filter "*.zip" |
+            Where-Object { $_.Name -ne "PixelTanks-Windows.zip" } |
+            Select-Object -First 1
+
+          if (-not $zipFile) {
+            throw "No project .zip file found in repository root."
+          }
+
+          Write-Host "Unpacking ZIP: $($zipFile.FullName)"
+          Expand-Archive -Path $zipFile.FullName -DestinationPath "unpacked" -Force
+
+          # Handle either a single root folder inside the ZIP or project files directly at ZIP root
           $topDirs = Get-ChildItem -Path "unpacked" -Directory
           $topFiles = Get-ChildItem -Path "unpacked" -File
           if ($topDirs.Count -eq 1 -and $topFiles.Count -eq 0) {
-            $script:projRoot = $topDirs[0].FullName
+            $projRoot = $topDirs[0].FullName
           } else {
-            $script:projRoot = (Resolve-Path "unpacked").Path
+            $projRoot = (Resolve-Path "unpacked").Path
           }
+
+          Write-Host "Project root: $projRoot"
           "PROJ_ROOT=$projRoot" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Set up JDK 21
@@ -44,7 +56,7 @@ jobs:
           Invoke-WebRequest "$base/gdx-backend-lwjgl3/$gdxVersion/gdx-backend-lwjgl3-$gdxVersion.jar" -OutFile "build_libs/gdx-backend-lwjgl3.jar"
           Invoke-WebRequest "$base/gdx-platform/$gdxVersion/gdx-platform-$gdxVersion-natives-desktop.jar" -OutFile "build_libs/gdx-platform-natives-desktop.jar"
 
-      - name: Collect Java sources (excluding MainActivity.java)
+      - name: Collect and compile Java sources (excluding MainActivity.java)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path build_classes | Out-Null
@@ -53,27 +65,38 @@ jobs:
             (Join-Path $env:PROJ_ROOT "desktop/src")
           ) | Where-Object { Test-Path $_ }
 
-          $sources = Get-ChildItem -Path $srcRoots -Recurse -Filter "*.java" |
-            Where-Object { $_.Name -ne "MainActivity.java" } |
-            ForEach-Object { $_.FullName }
-          $sources | Out-File -FilePath sources.txt -Encoding ascii
-          javac -encoding UTF-8 -cp "build_libs/*" -d build_classes @sources.txt
+          $sources = @(
+            Get-ChildItem -Path $srcRoots -Recurse -Filter "*.java" |
+              Where-Object { $_.Name -ne "MainActivity.java" } |
+              ForEach-Object { $_.FullName }
+          )
+
+          if ($sources.Count -eq 0) {
+            throw "No .java files found in app/src/main/java or desktop/src under $($env:PROJ_ROOT)"
+          }
+
+          Write-Host "Compiling $($sources.Count) Java files..."
+          javac -encoding UTF-8 -cp "build_libs/*" -d build_classes $sources
 
       - name: Package runnable fat JAR
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path jar_work | Out-Null
           Copy-Item -Path "build_classes/*" -Destination "jar_work" -Recurse -Force
+
           $assetsDir = Join-Path $env:PROJ_ROOT "app/src/main/assets"
           if (Test-Path $assetsDir) {
             Copy-Item -Path "$assetsDir/*" -Destination "jar_work" -Recurse -Force
           }
+
           Get-ChildItem -Path "build_libs/*.jar" | ForEach-Object {
             tar -xf $_.FullName -C jar_work
           }
+
           Get-ChildItem -Path "jar_work/META-INF" -Filter "*.SF" -ErrorAction SilentlyContinue | Remove-Item -Force
           Get-ChildItem -Path "jar_work/META-INF" -Filter "*.DSA" -ErrorAction SilentlyContinue | Remove-Item -Force
           Get-ChildItem -Path "jar_work/META-INF" -Filter "*.RSA" -ErrorAction SilentlyContinue | Remove-Item -Force
+
           "Main-Class: com.psroy.ptanks.DesktopLauncher" | Out-File -FilePath manifest.mf -Encoding ascii
           jar cfm PixelTanks-desktop.jar manifest.mf -C jar_work .
 
