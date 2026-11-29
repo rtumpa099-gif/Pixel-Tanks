@@ -88,7 +88,7 @@ jobs:
           $pomContent = $pomTemplate.Replace("__GDX_VERSION__", $gdxVersion)
           $pomContent | Out-File -FilePath "deps-pom.xml" -Encoding utf8
 
-          mvn -f deps-pom.xml dependency:copy-dependencies -DoutputDirectory=build_libs -Dmdep.useRepositoryLayout=false
+          mvn -f deps-pom.xml dependency:copy-dependencies "-DoutputDirectory=build_libs" "-Dmdep.useRepositoryLayout=false"
 
       - name: Collect and compile Java sources (excluding MainActivity.java)
         shell: pwsh
