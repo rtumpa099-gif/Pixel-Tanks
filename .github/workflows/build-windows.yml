@@ -46,15 +46,49 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Download libGDX & LWJGL3 JARs
+      - name: Download libGDX & LWJGL3 JARs via Maven
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path build_libs | Out-Null
-          $gdxVersion = "1.12.1" # Match your project's libGDX version
-          $base = "https://repo1.maven.org/maven2/com/badlogicgames/gdx"
-          Invoke-WebRequest "$base/gdx/$gdxVersion/gdx-$gdxVersion.jar" -OutFile "build_libs/gdx.jar"
-          Invoke-WebRequest "$base/gdx-backend-lwjgl3/$gdxVersion/gdx-backend-lwjgl3-$gdxVersion.jar" -OutFile "build_libs/gdx-backend-lwjgl3.jar"
-          Invoke-WebRequest "$base/gdx-platform/$gdxVersion/gdx-platform-$gdxVersion-natives-desktop.jar" -OutFile "build_libs/gdx-platform-natives-desktop.jar"
+          $gdxVersion = "1.12.1"
+
+          $pomTemplate = @'
+          <project xmlns="http://maven.apache.org/POM/4.0.0"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.psroy</groupId>
+            <artifactId>pixeltanks-deps</artifactId>
+            <version>1.0</version>
+            <properties>
+              <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+              <gdx.version>__GDX_VERSION__</gdx.version>
+            </properties>
+            <dependencies>
+              <dependency>
+                <groupId>com.badlogicgames.gdx</groupId>
+                <artifactId>gdx</artifactId>
+                <version>${gdx.version}</version>
+              </dependency>
+              <dependency>
+                <groupId>com.badlogicgames.gdx</groupId>
+                <artifactId>gdx-backend-lwjgl3</artifactId>
+                <version>${gdx.version}</version>
+              </dependency>
+              <dependency>
+                <groupId>com.badlogicgames.gdx</groupId>
+                <artifactId>gdx-platform</artifactId>
+                <version>${gdx.version}</version>
+                <classifier>natives-desktop</classifier>
+              </dependency>
+            </dependencies>
+          </project>
+          '@
+
+          $pomContent = $pomTemplate.Replace("__GDX_VERSION__", $gdxVersion)
+          $pomContent | Out-File -FilePath "deps-pom.xml" -Encoding utf8
+
+          mvn -f deps-pom.xml dependency:copy-dependencies -DoutputDirectory=build_libs -Dmdep.useRepositoryLayout=false
 
       - name: Collect and compile Java sources (excluding MainActivity.java)
         shell: pwsh
@@ -82,6 +116,11 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path jar_work | Out-Null
+
+          Get-ChildItem -Path "build_libs/*.jar" | ForEach-Object {
+            tar -xf $_.FullName -C jar_work
+          }
+
           Copy-Item -Path "build_classes/*" -Destination "jar_work" -Recurse -Force
 
           $assetsDir = Join-Path $env:PROJ_ROOT "app/src/main/assets"
@@ -89,13 +128,10 @@ jobs:
             Copy-Item -Path "$assetsDir/*" -Destination "jar_work" -Recurse -Force
           }
 
-          Get-ChildItem -Path "build_libs/*.jar" | ForEach-Object {
-            tar -xf $_.FullName -C jar_work
-          }
-
           Get-ChildItem -Path "jar_work/META-INF" -Filter "*.SF" -ErrorAction SilentlyContinue | Remove-Item -Force
           Get-ChildItem -Path "jar_work/META-INF" -Filter "*.DSA" -ErrorAction SilentlyContinue | Remove-Item -Force
           Get-ChildItem -Path "jar_work/META-INF" -Filter "*.RSA" -ErrorAction SilentlyContinue | Remove-Item -Force
+          Get-ChildItem -Path "jar_work/META-INF" -Filter "*.EC" -ErrorAction SilentlyContinue | Remove-Item -Force
 
           "Main-Class: com.psroy.ptanks.DesktopLauncher" | Out-File -FilePath manifest.mf -Encoding ascii
           jar cfm PixelTanks-desktop.jar manifest.mf -C jar_work .
@@ -105,14 +141,23 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path jpackage_input | Out-Null
           Copy-Item "PixelTanks-desktop.jar" -Destination "jpackage_input/PixelTanks.jar"
-          jpackage `
-            --type app-image `
-            --name "PixelTanks" `
-            --input jpackage_input `
-            --main-jar PixelTanks.jar `
-            --main-class com.psroy.ptanks.DesktopLauncher `
-            --dest dist_windows `
-            --win-console
+
+          $iconPath = Join-Path $env:PROJ_ROOT "icon.ico"
+          $jpackageArgs = @(
+            "--type", "app-image",
+            "--name", "PixelTanks",
+            "--input", "jpackage_input",
+            "--main-jar", "PixelTanks.jar",
+            "--main-class", "com.psroy.ptanks.DesktopLauncher",
+            "--dest", "dist_windows",
+            "--win-console"
+          )
+
+          if (Test-Path $iconPath) {
+            $jpackageArgs += @("--icon", $iconPath)
+          }
+
+          jpackage @jpackageArgs
 
       - name: Zip Windows build
         shell: pwsh
